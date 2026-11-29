@@ -266,40 +266,64 @@ function distortionCurve(amount) {
   return curve;
 }
 
+function unlockPitch() {
+  // Without this, the browser keeps the pitch and the slowdown is barely audible.
+  music.preservesPitch = false;
+  music.mozPreservesPitch = false;
+  music.webkitPreservesPitch = false;
+}
+
 function rampRate(target) {
-  if (!usingFile) return;
+  unlockPitch();
   const start = music.playbackRate || 1;
   const t0 = performance.now();
   function step(now) {
-    const k = Math.min(1, (now - t0) / 900);
-    music.playbackRate = start + (target - start) * k;
+    const k = Math.min(1, (now - t0) / 1400);
+    try {
+      music.playbackRate = start + (target - start) * k;
+    } catch (err) {
+      /* some browsers reject rates until the file has data */
+    }
     if (k < 1) requestAnimationFrame(step);
   }
   requestAnimationFrame(step);
 }
 
+function glide(param, value, seconds) {
+  const now = audioCtx.currentTime;
+  param.cancelScheduledValues(now);
+  param.setValueAtTime(param.value, now);
+  param.linearRampToValueAtTime(value, now + seconds);
+}
+
 function setAudioMood(mood) {
   audioMood = mood;
   synthCreepy = mood === "creepy";
-  if (!audioCtx || !dryGain) return;
-  const now = audioCtx.currentTime;
-  if (mood === "creepy") {
-    rampRate(0.74);
-    filterNode.frequency.linearRampToValueAtTime(780, now + 0.8);
-    dryGain.gain.linearRampToValueAtTime(0.28, now + 0.7);
-    wetGain.gain.linearRampToValueAtTime(0.82, now + 0.7);
-  } else {
-    rampRate(1);
-    filterNode.frequency.linearRampToValueAtTime(16000, now + 1.1);
-    dryGain.gain.linearRampToValueAtTime(1, now + 1);
-    wetGain.gain.linearRampToValueAtTime(0, now + 1);
+  // Slow and low after the button. Normal speed again on the soft ending.
+  rampRate(mood === "creepy" ? 0.5 : 1);
+  if (!audioCtx || !dryGain || !filterNode) return;
+  try {
+    if (mood === "creepy") {
+      glide(filterNode.frequency, 380, 0.9);
+      glide(dryGain.gain, 0.08, 0.8);
+      glide(wetGain.gain, 1, 0.8);
+    } else if (mood === "soft") {
+      glide(filterNode.frequency, 16000, 1.2);
+      glide(dryGain.gain, 1, 1.1);
+      glide(wetGain.gain, 0, 1.1);
+    }
+  } catch (err) {
+    /* the playback-rate change above still applies */
   }
 }
 
 function fadeAudio() {
   if (!audioCtx || !masterGain) return;
-  masterGain.gain.linearRampToValueAtTime(0.0001, audioCtx.currentTime + 1.4);
   synthStopped = true;
+  const now = audioCtx.currentTime;
+  masterGain.gain.cancelScheduledValues(now);
+  masterGain.gain.setValueAtTime(masterGain.gain.value, now);
+  masterGain.gain.linearRampToValueAtTime(0.0001, now + 1.4);
 }
 
 function startSynth() {
@@ -353,6 +377,7 @@ function beginAudio() {
   wetGain.connect(masterGain);
 
   audioCtx.resume().catch(() => {});
+  unlockPitch();
 
   const played = music.play();
   if (!played) {
@@ -361,14 +386,18 @@ function beginAudio() {
   }
   played.then(() => {
     usingFile = true;
-    music.preservesPitch = false;
-    music.mozPreservesPitch = false;
-    music.webkitPreservesPitch = false;
-    const source = audioCtx.createMediaElementSource(music);
-    source.connect(dryGain);
-    source.connect(filterNode);
+    unlockPitch();
+    try {
+      const source = audioCtx.createMediaElementSource(music);
+      source.connect(dryGain);
+      source.connect(filterNode);
+    } catch (err) {
+      /* file keeps playing from the audio element */
+    }
+    // The click may have asked for the slow version before the file was ready.
+    setAudioMood(audioMood);
   }).catch(() => {
-    startSynth();
+    if (!usingFile) startSynth();
   });
 }
 
@@ -512,6 +541,7 @@ function startGame() {
   if (started) return;
   started = true;
   beginAudio();
+  setAudioMood("creepy");
   muteBtn.classList.add("show");
   stage.classList.add("is-glitching", "shake");
   flashWhite();
